@@ -1,0 +1,463 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>HORTI.A | Teresina-PI</title>
+  <meta name="theme-color" content="#040814">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="HORTI.A">
+  <meta name="description" content="Micrometeorologia, Irrigação Inteligente com DHT11, Solenoide 12V e Rastreamento Solar - RAIZ TECH">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="vignette" aria-hidden="true"></div>
+  <div id="alert" role="alert" hidden>
+    <strong>Atenção crítica</strong>
+    <span>Risco de erro na leitura do sensor resistivo YL-69 / LM393. Confira fiação e sonda.</span>
+  </div>
+
+  <!-- Tela de Login (mesma estética HORTI.A #040814 / #0f172a) -->
+  <section id="loginView" class="login-wrap" aria-labelledby="loginTitle">
+    <div class="card login-card">
+      <div class="login-head">
+        <h1 id="loginTitle">HORTI.A <span class="pill ok">ACESSO RESTRITO</span></h1>
+        <p class="sub">Micrometeorologia &amp; Inteligência de Irrigação Autônoma (Teresina-PI)</p>
+      </div>
+
+      <form id="loginForm" class="login-form" novalidate>
+        <div class="field">
+          <label for="loginUser">Acesso</label>
+          <input id="loginUser" name="user" type="text" autocomplete="username" placeholder="exemplo@gmail.com" required>
+        </div>
+        <div class="field">
+          <label for="loginPass">Senha</label>
+          <div class="pass-wrap">
+            <input id="loginPass" name="password" type="password" autocomplete="current-password" placeholder="******" required>
+            <button type="button" id="btnTogglePass" class="btn btn-eye" aria-label="Mostrar ou ocultar senha">Ver</button>
+          </div>
+        </div>
+        <p id="loginErr" class="login-err" role="alert" hidden></p>
+        <button type="submit" id="btnLogin" class="btn on-ai full">Entrar na plataforma</button>
+        <button type="button" id="btnLoginDemo" class="btn full">Entrar em Modo Demonstração (sem servidor)</button>
+        <button type="button" id="btnInstallLogin" class="btn full" hidden>Instalar aplicativo HORTI.A</button>
+        <p id="installHint" class="s m login-foot" hidden></p>
+      </form>
+      <p class="s m login-foot">Plataforma protegida por autenticação criptografada · RAIZ TECH</p>
+    </div>
+  </section>
+
+  <!-- Dashboard Principal (Design fiel ao horti.a dashboard) -->
+  <div id="appView" class="wrap" hidden>
+    <header>
+      <div>
+        <h1>
+          HORTI.A
+          <span class="pill ok">SYNC: 5S</span>
+          <span class="pill" id="link">...</span>
+          <span class="pill" id="userBadge">OPERADOR</span>
+        </h1>
+        <p class="sub">Micrometeorologia &amp; Inteligência de Irrigação Autônoma (Teresina-PI)</p>
+      </div>
+      <div class="row-btns">
+        <button type="button" class="btn on-ai" id="btnInstallApp" hidden>Instalar App</button>
+        <button type="button" class="btn" id="btnSimRain" hidden>Simular Chuva Forte (85%)</button>
+        <button type="button" class="btn" id="btnHist">Ver Histórico Unificado</button>
+        <button type="button" class="btn btn-out" id="btnLogout">Sair</button>
+      </div>
+    </header>
+
+    <div id="banner" class="banner" role="status" hidden></div>
+
+    <!-- Barra 1: Modo de Operação do Sistema (Válvula Solenoide 12V) -->
+    <section class="card row" aria-labelledby="h-irr">
+      <div class="mode-info">
+        <div class="title-inline">
+          <h3 id="h-irr">Modo de Operação do Sistema</h3>
+          <span class="pill" id="valvePill">VÁLVULA FECHADA</span>
+        </div>
+        <p class="sub" id="status">IA ativa irrigação abaixo de 20% e desliga ao atingir 85% (pausa automaticamente em previsão de chuva forte)</p>
+      </div>
+      <div class="row-btns">
+        <button type="button" class="btn on-ai" id="btnAi" data-needs-conn>Modo IA (Ativo)</button>
+        <button type="button" class="btn" id="btnMan" data-needs-conn>Modo Manual</button>
+        <div id="manualPumpBox" class="row-btns" hidden>
+          <label class="sr-only" for="relaySeconds">Duração em segundos</label>
+          <input id="relaySeconds" class="num-in" type="number" inputmode="numeric" min="5" max="300" step="5" value="60" title="Duração (segundos)">
+          <button type="button" class="btn" id="btnPump" data-needs-conn>Válvula: FECHADA</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Grid de 4 KPIs (fiel à paleta verde / âmbar / ciano / índigo) -->
+    <div class="grid">
+      <section class="card">
+        <h4>Umidade do solo (resistivo · YL-69)</h4>
+        <div class="big g" id="soil">--%</div>
+        <div class="meter" id="soilMeter" role="meter" aria-label="Umidade do solo" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div class="meter-band" id="soilBand"></div>
+          <div class="meter-fill" id="soilFill"></div>
+          <span class="tick tick-on" id="tickOn" role="slider" tabindex="0" aria-label="Limite mínimo para ligar irrigação" aria-valuemin="5" aria-valuemax="85" aria-valuenow="20" title="Arraste para ajustar quando liga (20%)"></span>
+          <span class="tick tick-off" id="tickOff" role="slider" tabindex="0" aria-label="Limite máximo para desligar irrigação" aria-valuemin="15" aria-valuemax="95" aria-valuenow="85" title="Arraste para ajustar quando desliga (85%)"></span>
+        </div>
+        <div class="meter-labels" aria-hidden="true">
+          <span class="ml-on" id="lblOn">20%</span>
+          <span class="ml-off" id="lblOff">85%</span>
+        </div>
+        <div class="crop-row">
+          <label class="sr-only" for="cropPreset">Cultura / planta</label>
+          <select id="cropPreset" class="crop-select" title="Ajuste rápido da faixa ideal por cultura">
+            <option value="20,85">Padrão HORTI.A (20%–85%)</option>
+            <option value="40,80">Alface / Folhosas (40%–80%)</option>
+            <option value="35,80">Coentro / Cheiro-verde (35%–80%)</option>
+            <option value="30,75">Tomate / Pimentão (30%–75%)</option>
+            <option value="25,65">Ervas / Temperos (25%–65%)</option>
+            <option value="15,45">Cactos / Suculentas (15%–45%)</option>
+            <option value="custom">Personalizado (arraste os marcadores)</option>
+          </select>
+        </div>
+        <p class="s g" id="soilMeta">Aguardando telemetria do ESP32</p>
+      </section>
+
+      <section class="card">
+        <div class="card-top">
+          <h4 id="dhtTitle">Atmosfera local (Híbrido)</h4>
+          <span class="pill" id="dhtSourcePill">AGUARDANDO</span>
+        </div>
+        <div class="big a" id="temp">0.0°C</div>
+        <p class="s c" id="hum">Umidade do ar: 0.0%</p>
+        <p class="s m" id="dhtMeta">DHT11 prioritário · Fallback automático Open-Meteo</p>
+      </section>
+
+      <section class="card">
+        <div class="card-top">
+          <h4>Previsão de chuva (Open-Meteo)</h4>
+          <span class="pill ok" id="rainBadge">LIBERADA</span>
+        </div>
+        <div class="big c" id="rain">--<small>%</small></div>
+        <p class="s">Volume: <b id="rainMm">-- mm</b> · Intensidade: <b id="rainIntensity">--</b></p>
+        <p class="s m">Vento: <b id="windSpeed">-- km/h</b> · <span id="windDesc">Aguardando clima</span></p>
+      </section>
+
+      <section class="card">
+        <h4>Volume irrigado total (Solenoide 12V)</h4>
+        <div class="big i" id="water">0 <small>mL</small></div>
+        <p class="s m" id="flowMeta">Vazão estimada: 4,5 L/min (75 mL/s)</p>
+        <p class="s m" id="waterLiters">0,00 L acumulados · Ciclo: 0 mL</p>
+      </section>
+    </div>
+
+    <!-- Barra 2: Rastreamento Solar da Placa (Ângulo + Modo IA/Manual + Energia em kWh) -->
+    <section class="card solar-section" aria-labelledby="h-solar">
+      <div class="row solar-bar">
+        <div class="solar-left">
+        <svg id="solarSvg" viewBox="0 0 240 138" class="solar-svg" role="img" aria-label="Ângulo atual da placa solar">
+          <defs>
+            <linearGradient id="pvGlass" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#0b284d"/>
+              <stop offset="50%" stop-color="#0f3e75"/>
+              <stop offset="100%" stop-color="#061933"/>
+            </linearGradient>
+            <linearGradient id="pvGlare" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.30"/>
+              <stop offset="45%" stop-color="#e0f2fe" stop-opacity="0.09"/>
+              <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+            </linearGradient>
+            <linearGradient id="pvFrame" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#cbd5e1"/>
+              <stop offset="50%" stop-color="#94a3b8"/>
+              <stop offset="100%" stop-color="#475569"/>
+            </linearGradient>
+            <linearGradient id="pvMast" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stop-color="#334155"/>
+              <stop offset="40%" stop-color="#64748b"/>
+              <stop offset="100%" stop-color="#1e293b"/>
+            </linearGradient>
+            <radialGradient id="sunGlow" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stop-color="#fbbf24" stop-opacity="0.75"/>
+              <stop offset="55%" stop-color="#f59e0b" stop-opacity="0.22"/>
+              <stop offset="100%" stop-color="#f59e0b" stop-opacity="0"/>
+            </radialGradient>
+          </defs>
+
+          <!-- Arco graduado de rastreamento (20° a 160°) -->
+          <path d="M 55 106 A 70 70 0 0 1 185 106" fill="none" stroke="#1e293b" stroke-width="1.5" stroke-dasharray="3 4"/>
+          <path d="M 65 102 A 59 59 0 0 1 175 102" fill="none" stroke="#1e293b" stroke-width="0.9" opacity="0.7"/>
+          <!-- Marcações de ângulo -->
+          <line x1="55" y1="106" x2="60" y2="104" stroke="#475569" stroke-width="1.2"/>
+          <line x1="78" y1="26" x2="81" y2="31" stroke="#475569" stroke-width="1.2"/>
+          <line x1="120" y1="12" x2="120" y2="17" stroke="#64748b" stroke-width="1.4"/>
+          <line x1="162" y1="26" x2="159" y2="31" stroke="#475569" stroke-width="1.2"/>
+          <line x1="185" y1="106" x2="180" y2="104" stroke="#475569" stroke-width="1.2"/>
+
+          <text x="27" y="110" fill="#64748b" font-size="9" font-family="ui-monospace,Consolas,monospace">20°</text>
+          <text x="112" y="9" fill="#94a3b8" font-size="9" font-family="ui-monospace,Consolas,monospace">90°</text>
+          <text x="191" y="110" fill="#64748b" font-size="9" font-family="ui-monospace,Consolas,monospace">160°</text>
+
+          <!-- Base estrutural e mastro metálico do rastreador -->
+          <line x1="18" y1="130" x2="222" y2="130" stroke="#1e293b" stroke-width="1.5"/>
+          <path d="M 94 130 L 100 124 L 140 124 L 146 130 Z" fill="#1e293b" stroke="#475569" stroke-width="1"/>
+          <circle cx="104" cy="127" r="1.3" fill="#94a3b8"/>
+          <circle cx="136" cy="127" r="1.3" fill="#94a3b8"/>
+          <path d="M 114 124 L 116 82 L 124 82 L 126 124 Z" fill="url(#pvMast)" stroke="#475569" stroke-width="0.8"/>
+
+          <!-- Eixo fixo centrado em (120, 82): toda rotação ocorre em (0, 0) sem deslocamento -->
+          <g transform="translate(120 82)">
+            <!-- Indicador de alinhamento solar -->
+            <g id="solarSunGroup" class="solar-rot">
+              <line x1="0" y1="-47" x2="0" y2="-30" stroke="#f59e0b" stroke-width="1" stroke-dasharray="2 3" opacity="0.65"/>
+              <circle cx="0" cy="-55" r="10.5" fill="url(#sunGlow)"/>
+              <circle cx="0" cy="-55" r="4" fill="#fbbf24" stroke="#fef3c7" stroke-width="0.9"/>
+              <g stroke="#fbbf24" stroke-width="1.1" stroke-linecap="round" opacity="0.85">
+                <line x1="0" y1="-62.2" x2="0" y2="-60.6"/>
+                <line x1="0" y1="-49.4" x2="0" y2="-47.8"/>
+                <line x1="-7.2" y1="-55" x2="-5.6" y2="-55"/>
+                <line x1="5.6" y1="-55" x2="7.2" y2="-55"/>
+                <line x1="-5.1" y1="-60.1" x2="-3.9" y2="-58.9"/>
+                <line x1="3.9" y1="-51.1" x2="5.1" y2="-49.9"/>
+                <line x1="5.1" y1="-60.1" x2="3.9" y2="-58.9"/>
+                <line x1="-3.9" y1="-51.1" x2="-5.1" y2="-49.9"/>
+              </g>
+            </g>
+
+            <!-- Conjunto móvel: Placa Fotovoltaica Monocristalina acoplada diretamente ao eixo (0, 0) -->
+            <g id="solarPanelGroup" class="solar-rot">
+              <!-- Trilho de torque traseiro acoplado ao mancal -->
+              <rect x="-36" y="-2.5" width="72" height="4" rx="1.2" fill="#334155" stroke="#64748b" stroke-width="0.7"/>
+
+              <!-- Borda inferior de espessura 3D do módulo -->
+              <rect x="-46" y="-4.5" width="92" height="3.5" rx="1.2" fill="#475569"/>
+
+              <!-- Moldura de alumínio anodizado -->
+              <rect x="-46" y="-28" width="92" height="25" rx="2.8" fill="url(#pvFrame)" stroke="#e2e8f0" stroke-width="0.6"/>
+
+              <!-- Vidro temperado e substrato fotovoltaico -->
+              <rect x="-43.5" y="-25.8" width="87" height="20.6" rx="1.4" fill="url(#pvGlass)"/>
+
+              <!-- Grade de 12 células monocristalinas (6 colunas × 2 linhas) -->
+              <g stroke="#22d3ee" stroke-opacity="0.52" stroke-width="0.75">
+                <line x1="-29" y1="-25.6" x2="-29" y2="-5.4"/>
+                <line x1="-14.5" y1="-25.6" x2="-14.5" y2="-5.4"/>
+                <line x1="0" y1="-25.6" x2="0" y2="-5.4"/>
+                <line x1="14.5" y1="-25.6" x2="14.5" y2="-5.4"/>
+                <line x1="29" y1="-25.6" x2="29" y2="-5.4"/>
+                <line x1="-43.3" y1="-15.5" x2="43.3" y2="-15.5"/>
+              </g>
+
+              <!-- Barramentos prateados finos (busbars) -->
+              <g stroke="#bae6fd" stroke-opacity="0.28" stroke-width="0.5">
+                <line x1="-43.3" y1="-20.6" x2="43.3" y2="-20.6"/>
+                <line x1="-43.3" y1="-10.4" x2="43.3" y2="-10.4"/>
+              </g>
+
+              <!-- Losangos característicos nos cantos das células monocristalinas -->
+              <g fill="#e0f2fe" opacity="0.58">
+                <polygon points="-29,-17.2 -27.5,-15.5 -29,-13.8 -30.5,-15.5"/>
+                <polygon points="-14.5,-17.2 -13,-15.5 -14.5,-13.8 -16,-15.5"/>
+                <polygon points="0,-17.2 1.5,-15.5 0,-13.8 -1.5,-15.5"/>
+                <polygon points="14.5,-17.2 16,-15.5 14.5,-13.8 13,-15.5"/>
+                <polygon points="29,-17.2 30.5,-15.5 29,-13.8 27.5,-15.5"/>
+              </g>
+
+              <!-- Reflexo diagonal no vidro -->
+              <polygon points="-43.5,-25.8 4,-25.8 -17,-5.2 -43.5,-5.2" fill="url(#pvGlare)"/>
+            </g>
+
+            <!-- Mancal / eixo rotativo central (servo) fixo em (0, 0) -->
+            <circle cx="0" cy="0" r="6" fill="#0f172a" stroke="#94a3b8" stroke-width="1.4"/>
+            <circle cx="0" cy="0" r="2.5" fill="#f59e0b"/>
+          </g>
+        </svg>
+        <div>
+          <div class="title-inline">
+            <h3 id="h-solar">Placa Solar · Rastreamento de 1 Eixo</h3>
+            <span class="pill ok" id="solarModePill">MODO IA</span>
+          </div>
+          <div class="solar-num c"><span id="solarAngle">90</span><small>°</small></div>
+          <p class="sub">LDR Esq: <b class="txt-hi" id="ldrL">--</b> · LDR Dir: <b class="txt-hi" id="ldrR">--</b></p>
+        </div>
+      </div>
+
+      <div class="solar-controls">
+        <div class="row-btns">
+          <button type="button" class="btn on-ai" id="btnSolarAi" data-needs-conn>Placa: Modo IA (Ativo)</button>
+          <button type="button" class="btn" id="btnSolarMan" data-needs-conn>Placa: Modo Manual</button>
+        </div>
+          <div id="manualSolarBox" class="solar-manual" hidden>
+            <label for="solarRange" class="sub">Ângulo manual: <output id="solarOut" for="solarRange" class="txt-hi">90</output>°</label>
+            <div class="row-btns">
+              <input id="solarRange" type="range" min="20" max="160" step="1" value="90">
+              <button type="button" class="btn on-ai" id="btnSolarSet" data-needs-conn>Aplicar ângulo</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Balanço e Consumo de Energia Elétrica da Placa Solar (kWh) -->
+      <div class="energy-strip" aria-label="Produção, reserva e consumo de energia elétrica em kWh">
+        <div class="energy-box">
+          <span class="e-lbl">Produzida pela placa</span>
+          <strong class="e-val g" id="eProduced">0,000 <small>kWh</small></strong>
+          <span class="e-sub" id="eGenW">Potência atual: 0,0 W</span>
+        </div>
+        <div class="energy-box">
+          <span class="e-lbl">Destinada à bomba d'água</span>
+          <strong class="e-val c" id="ePump">0,000 <small>kWh</small></strong>
+          <span class="e-sub" id="ePumpW">Consumo atual: 0,0 W</span>
+        </div>
+        <div class="energy-box">
+          <span class="e-lbl">Energia guardada</span>
+          <strong class="e-val a" id="eStored">0,000 <small>kWh</small></strong>
+          <span class="e-sub" id="eBattPct">Reserva bateria: 0%</span>
+        </div>
+        <div class="energy-box">
+          <span class="e-lbl">Gasto diário</span>
+          <strong class="e-val i" id="eDaily">0,000 <small>kWh</small></strong>
+          <span class="e-sub">Consumo de hoje (24h)</span>
+        </div>
+        <div class="energy-box">
+          <span class="e-lbl">Gasto semanal</span>
+          <strong class="e-val i" id="eWeekly">0,000 <small>kWh</small></strong>
+          <span class="e-sub">Acumulado 7 dias</span>
+        </div>
+        <div class="energy-box">
+          <span class="e-lbl">Gasto mensal</span>
+          <strong class="e-val i" id="eMonthly">0,000 <small>kWh</small></strong>
+          <span class="e-sub">Acumulado 30 dias</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Seção Dedicada: Custos Mensais (Energia Elétrica + Água Irrigada) -->
+    <section class="card costs-section" aria-labelledby="h-costs">
+      <div class="row">
+        <div>
+          <h3 id="h-costs">Custos Mensais · Energia &amp; Água</h3>
+          <p class="sub">Estimativa proporcional por distribuidora, bandeiras tarifárias, tarifas por litro e encargos</p>
+        </div>
+        <div class="row-btns">
+          <span class="pill ok big-pill" id="costTotalPill">Total Mensal: R$ 0,00</span>
+        </div>
+      </div>
+
+      <div class="costs-grid">
+        <!-- Custo Mensal de Energia -->
+        <article class="cost-box">
+          <div class="card-top">
+            <span class="e-lbl">Custo mensal · Energia elétrica</span>
+            <span class="pill bad" id="eFlagPill">VERMELHA P2</span>
+          </div>
+          <div class="e-month-row">
+            <strong class="e-cost" id="eMonthlyCost">R$ 0,00</strong>
+            <span class="sub" id="eCostKwh">0,000 kWh/mês</span>
+          </div>
+          <div class="tariff-row">
+            <label class="sr-only" for="energyDist">Distribuidora de energia</label>
+            <select id="energyDist" class="crop-select" title="Rede distribuidora de energia elétrica">
+              <option value="equatorial_pi">Equatorial PI (Teresina)</option>
+              <option value="equatorial_ma">Equatorial MA</option>
+              <option value="equatorial_pa">Equatorial PA</option>
+              <option value="enel_ce">Enel CE</option>
+              <option value="enel_sp">Enel SP</option>
+              <option value="enel_rj">Enel RJ</option>
+              <option value="coelba_ba">Neoenergia Coelba (BA)</option>
+              <option value="cemig_mg">Cemig (MG)</option>
+            </select>
+            <label class="sr-only" for="energyFlag">Bandeira tarifária</label>
+            <select id="energyFlag" class="crop-select" title="Bandeira tarifária ANEEL">
+              <option value="red2">Bandeira Vermelha P2</option>
+              <option value="red1">Bandeira Vermelha P1</option>
+              <option value="yellow">Bandeira Amarela</option>
+              <option value="green">Bandeira Verde</option>
+            </select>
+          </div>
+          <span class="e-sub" id="eRedCompare">Verm. P1: R$ 0,00 · Verm. P2: R$ 0,00</span>
+          <span class="e-sub" id="eTaxMeta">Tarifa c/ tributos: R$ 0,00/kWh · Taxas: R$ 0,00</span>
+        </article>
+
+        <!-- Custo Mensal de Água -->
+        <article class="cost-box">
+          <div class="card-top">
+            <span class="e-lbl">Custo mensal · Água (Irrigação)</span>
+            <span class="pill ok" id="wCompPill">ÁGUAS DE TERESINA</span>
+          </div>
+          <div class="e-month-row">
+            <strong class="e-cost c" id="wMonthlyCost">R$ 0,00</strong>
+            <span class="sub" id="wCostVol">0,0 L/mês (0,000 m³)</span>
+          </div>
+          <div class="tariff-row">
+            <label class="sr-only" for="waterComp">Companhia de água</label>
+            <select id="waterComp" class="crop-select" title="Companhia de saneamento e abastecimento de água">
+              <option value="aguas_teresina">Águas de Teresina (PI)</option>
+              <option value="cagece_ce">Cagece (CE)</option>
+              <option value="caema_ma">Caema (MA)</option>
+              <option value="sabesp_sp">Sabesp (SP)</option>
+              <option value="embasa_ba">Embasa (BA)</option>
+              <option value="copasa_mg">Copasa (MG)</option>
+              <option value="compesa_pe">Compesa (PE)</option>
+              <option value="cosanpa_pa">Cosanpa (PA)</option>
+            </select>
+            <label class="sr-only" for="waterTaxMode">Regime de taxas</label>
+            <select id="waterTaxMode" class="crop-select" title="Incluir taxa de esgoto/encargos na estimativa">
+              <option value="full">Água + Encargos/Esgoto</option>
+              <option value="water_only">Somente Água (Rural/Sem esgoto)</option>
+            </select>
+          </div>
+          <span class="e-sub" id="wUnitMeta">Valor/litro: R$ 0,00000/L · Tarifa: R$ 0,00/m³</span>
+          <span class="e-sub" id="wTaxMeta">Encargos/taxas: R$ 0,00 · Juros atraso (2%+1% a.m.): R$ 0,00</span>
+        </article>
+      </div>
+    </section>
+
+    <!-- Card Principal do Gráfico (fiel ao horti.a dashboard) -->
+    <section class="card" aria-labelledby="h-chart">
+      <div class="row">
+        <div>
+          <h3 id="h-chart">Histórico de Telemetria (atualização a cada 5s)</h3>
+          <p class="sub">Progresso do lote atual (125 amostras) e blocos unificados (máx. 5 em loop FIFO)</p>
+        </div>
+        <div class="row-btns">
+          <span class="pill ok big-pill" id="prog">Progresso: 0/125</span>
+          <span class="pill big-pill" id="blocks">Blocos Unificados: 0 / 5</span>
+        </div>
+      </div>
+      <svg id="chart" role="img" aria-label="Gráfico de umidade do solo, temperatura, umidade do ar e consumo mensal de energia"></svg>
+    </section>
+
+    <!-- Registro de Operações (discreto no mesmo padrão de card) -->
+    <section class="card log-card" aria-labelledby="h-log">
+      <div class="row">
+        <div>
+          <h3 id="h-log">Registro de Operações &amp; Confirmações</h3>
+          <p class="sub">Eventos do controlador, comandos enviados e respostas do servidor</p>
+        </div>
+      </div>
+      <ul id="log" class="log" aria-live="polite"></ul>
+    </section>
+  </div>
+
+  <!-- Modal Histórico Unificado & Relatório -->
+  <div id="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle" hidden>
+    <div class="card modal-box">
+      <div class="row">
+        <h3 id="modalTitle">Histórico &amp; Relatório de Blocos Unificados</h3>
+        <div class="row-btns">
+          <button type="button" class="btn" id="btnExportCsv">Exportar CSV</button>
+          <button type="button" class="btn on-ai" id="btnExportTxt">Baixar Relatório (.txt)</button>
+          <button type="button" class="btn" id="btnClose">Fechar</button>
+        </div>
+      </div>
+      <div id="modalBody"></div>
+    </div>
+  </div>
+
+  <script src="vendor/socket.io.min.js"></script>
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

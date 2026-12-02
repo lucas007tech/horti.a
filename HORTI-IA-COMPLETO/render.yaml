@@ -1,0 +1,40 @@
+# Blueprint oficial Render.com para o backend HORTI.A (Node.js + PostgreSQL)
+# Importe o repositorio GitHub em Render -> New -> Blueprint
+# DICA: Voce pode usar este banco Render ou trocar DATABASE_URL por Neon.tech / Supabase (gratuito permanente).
+
+services:
+  - type: web
+    name: horti-a-backend
+    runtime: node
+    rootDir: backend
+    plan: free
+    buildCommand: npm install --omit=dev
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATABASE_URL
+        sync: false
+      - key: AUTH_USER
+        value: HORTA JN
+      - key: AUTH_PASS
+        value: HORTI.A
+      - key: AUTH_SECRET
+        generateValue: true
+      - key: MQTT_BROKER_URL
+        value: mqtt://broker.emqx.io:1883
+      - key: MQTT_TOPIC
+        value: hortia-jn-9f4k7x2m8q3v/+/telemetry
+      - key: MQTT_COMMAND_TOPIC
+        value: hortia-jn-9f4k7x2m8q3v/commands
+      - key: MQTT_WEATHER_TOPIC
+        value: hortia-jn-9f4k7x2m8q3v/weather
+      - key: WEATHER_LAT
+        value: "-5.0892"
+      - key: WEATHER_LON
+        value: "-42.8019"
+      - key: WEATHER_TZ
+        value: America/Fortaleza
+      - key: ALLOWED_ORIGINS
+        value: http://localhost:8888,http://127.0.0.1:8888,https://SEU-SITE.netlify.app
