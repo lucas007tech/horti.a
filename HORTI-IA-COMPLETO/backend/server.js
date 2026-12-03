@@ -25,7 +25,7 @@ const AUTH_SECRET =
   createHash('sha256').update(`hortia-token-secret:${AUTH_USER}:${AUTH_PASS}`).digest('hex');
 const AUTH_TTL_MS = Number(process.env.AUTH_TTL_MS) || 12 * 60 * 60 * 1000;
 
-const ALLOWED_COMMANDS = new Set(['relay_on', 'relay_off', 'relay_auto', 'solar_set', 'solar_auto', 'soil_limits']);
+const ALLOWED_COMMANDS = new Set(['relay_on', 'relay_off', 'relay_auto', 'solar_set', 'solar_auto', 'solar_stop', 'soil_limits']);
 
 const normalizeOrigin = (value) => String(value || '').trim().replace(/\/+$/, '').toLowerCase();
 
