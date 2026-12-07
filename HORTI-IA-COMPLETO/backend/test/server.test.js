@@ -9,6 +9,7 @@ const {
   createLoginGuard,
   evaluateRainSuppression,
   createState,
+  computeRegionalConsensus,
   attachMqttBridge,
   parseWeather,
   startWeatherPolling,
@@ -439,4 +440,61 @@ test('clima hibrido: busca chuva e fallback temp/hum na Open-Meteo e usa fallbac
   poller.stop();
   assert.equal(parseWeather({}), null);
   assert.equal(parseWeather({ daily: { precipitation_probability_max: ['x'] } }), null);
+});
+
+test('computeRegionalConsensus calcula media DHT11/solo entre multiplas ESP32 e ignora falha', () => {
+  const now = Date.now();
+  const state = createState();
+  state.weather = { rain: 75, temp: 30, hum: 60 };
+  state.devices = {
+    'esp32-001': {
+      receivedAt: new Date(now - 2000).toISOString(),
+      payload: { soil: { pct: 40 }, air: { temp: 26.0, hum: 80.0, fault: false }, relay: { on: false, totalMl: 1200 } },
+    },
+    'esp32-002': {
+      receivedAt: new Date(now - 4000).toISOString(),
+      payload: { soil: { pct: 60 }, air: { temp: 24.0, hum: 76.0, fault: false }, relay: { on: true, totalMl: 800 } },
+    },
+    'esp32-003': {
+      receivedAt: new Date(now - 3000).toISOString(),
+      payload: { soil: { pct: 50 }, air: { temp: null, hum: null, fault: true }, relay: { on: false, totalMl: 500 } },
+    },
+  };
+  const reg = computeRegionalConsensus(state, 60000, now);
+  assert.equal(reg.onlineCount, 3);
+  assert.equal(reg.dhtCount, 2);
+  assert.equal(reg.avgTemp, 25.0);
+  assert.equal(reg.avgHum, 78.0);
+  assert.equal(reg.avgSoil, 50.0);
+  assert.equal(reg.totalWaterMl, 2500);
+  assert.equal(reg.activeValves, 1);
+  assert.equal(reg.airSource, 'consenso-2-dht11');
+  assert.equal(reg.rainRule.blocked, true);
+});
+
+test('send_command aceita solar_stop e startWeatherPolling trata HTTP 429 sem perder cache', async () => {
+  const { client, io, state } = setup();
+  client.connected = true;
+  registerSocketHandlers({ ioInstance: io, getMqttClient: () => client, state, logger: silent });
+  const socket = new FakeSocket();
+  io.bus.emit('connection', socket);
+
+  await socket.trigger('send_command', { action: 'solar_stop', deviceId: 'esp32-001' });
+  assert.equal(client.published.at(-1).payload.action, 'solar_stop');
+  assert.equal(client.published.at(-1).payload.deviceId, 'esp32-001');
+  assert.equal(socket.emitted.at(-1).data.ok, true);
+
+  state.weather = { rain: 40, temp: 29, hum: 65 };
+  const poller = startWeatherPolling({
+    ioInstance: io,
+    state,
+    fetchFn: async () => ({ ok: false, status: 429, json: async () => ({}) }),
+    logger: silent,
+    intervalMs: 3600000,
+    retryMs: 3600000,
+    rateLimitMs: 3600000,
+  });
+  assert.equal(await poller.refresh(), false);
+  assert.equal(state.weather.rain, 40);
+  poller.stop();
 });

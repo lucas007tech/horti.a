@@ -41,6 +41,54 @@
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const fmtTime = (ms) => new Date(ms).toLocaleTimeString('pt-BR');
 
+  /* ---- Animacao suave de numeros e valores na dashboard ---- */
+  const animVals = new Map();
+  const animRafs = new Map();
+  const reducedMotion = () => window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  function pulseEl(el) {
+    if (!el || reducedMotion()) return;
+    el.classList.remove('val-pop');
+    void el.offsetWidth;
+    el.classList.add('val-pop');
+  }
+
+  function animateNum(id, target, render, duration = 480) {
+    const el = $(id);
+    if (!el) return;
+    if (animRafs.has(id)) {
+      cancelAnimationFrame(animRafs.get(id));
+      animRafs.delete(id);
+    }
+    if (typeof target !== 'number' || !Number.isFinite(target)) {
+      animVals.delete(id);
+      render(el, target);
+      return;
+    }
+    const prev = animVals.has(id) ? animVals.get(id) : null;
+    if (prev === null || reducedMotion() || Math.abs(target - prev) < 1e-6) {
+      animVals.set(id, target);
+      render(el, target);
+      return;
+    }
+    pulseEl(el);
+    const start = performance.now();
+    const delta = target - prev;
+    const step = (now) => {
+      const p = Math.min(1, (now - start) / duration);
+      const eased = 1 - Math.pow(1 - p, 3);
+      const cur = p >= 1 ? target : prev + delta * eased;
+      animVals.set(id, cur);
+      render(el, cur);
+      if (p < 1) {
+        animRafs.set(id, requestAnimationFrame(step));
+      } else {
+        animRafs.delete(id);
+      }
+    };
+    animRafs.set(id, requestAnimationFrame(step));
+  }
+
   /* ---- Criptografia leve (envelope + armazenamento protegido + SHA-256) ---- */
   const cipher = {
     pack(obj) {
@@ -235,6 +283,16 @@
   let isFrozen = false;
   let soilBad = 0;
 
+  let activeTab = 'overview';
+  let activeDeviceId = 'esp32-001';
+  let deviceConfigs = {
+    'esp32-001': { name: 'Canteiro 01 · Principal', crop: 'Alface / Folhosas', soilOn: 20, soilOff: 85 },
+    'esp32-002': { name: 'Canteiro 02', crop: 'Tomate / Pimentão', soilOn: 30, soilOff: 75 },
+    'esp32-003': { name: 'Canteiro 03', crop: 'Coentro / Cheiro-verde', soilOn: 35, soilOff: 80 },
+  };
+  let devicesMap = {};
+  let regionalSummary = null;
+
   const sim = {
     soil: 44,
     airTemp: 28.5,
@@ -386,14 +444,14 @@
   }
 
   function setKwhText(id, val) {
-    const el = $(id);
-    if (!el) return;
     const safe = typeof val === 'number' && Number.isFinite(val) ? Math.max(0, val) : 0;
-    el.textContent = '';
-    el.append(safe.toFixed(3).replace('.', ',') + ' ');
-    const s = document.createElement('small');
-    s.textContent = 'kWh';
-    el.append(s);
+    animateNum(id, safe, (el, cur) => {
+      el.textContent = '';
+      el.append(Math.max(0, cur).toFixed(3).replace('.', ',') + ' ');
+      const s = document.createElement('small');
+      s.textContent = 'kWh';
+      el.append(s);
+    }, 460);
   }
 
   function sumEnergyWindow(daysCount) {
@@ -471,12 +529,14 @@
   function paintTotalCosts() {
     const eCost = calcMonthlyTariff(lastMonthlyKwh).total;
     const wCost = calcMonthlyWaterCost(lastMonthlyWaterL).total;
-    $('costTotalPill').textContent = `Total Mensal: ${fmtBrl(eCost + wCost)}`;
+    animateNum('costTotalPill', eCost + wCost, (el, cur) => {
+      el.textContent = `Total Mensal: ${fmtBrl(cur)}`;
+    }, 420);
   }
 
   function paintMonthlyWaterCost(liters = lastMonthlyWaterL) {
     const w = calcMonthlyWaterCost(liters);
-    $('wMonthlyCost').textContent = fmtBrl(w.total);
+    animateNum('wMonthlyCost', w.total, (el, cur) => { el.textContent = fmtBrl(cur); }, 420);
     $('wCompPill').textContent = w.comp.pill;
     $('wCostVol').textContent = `${w.liters.toFixed(1).replace('.', ',')} L/mês (${w.m3.toFixed(3).replace('.', ',')} m³)`;
     $('wUnitMeta').textContent = `Valor/litro: R$ ${w.perLiter.toFixed(5).replace('.', ',')}/L · Tarifa: ${fmtBrl(w.comp.m3Rate)}/m³`;
@@ -531,7 +591,7 @@
 
   function paintMonthlyTariff(kwh = lastMonthlyKwh) {
     const t = calcMonthlyTariff(kwh);
-    $('eMonthlyCost').textContent = fmtBrl(t.total);
+    animateNum('eMonthlyCost', t.total, (el, cur) => { el.textContent = fmtBrl(cur); }, 420);
     $('eCostKwh').textContent = `${(typeof kwh === 'number' && Number.isFinite(kwh) ? Math.max(0, kwh) : 0).toFixed(3).replace('.', ',')} kWh/mês`;
     $('eFlagPill').textContent = t.flag.label;
     $('eFlagPill').className = t.flag.pillClass;
@@ -611,16 +671,35 @@
     $('solarModePill').textContent = m === 'AI' ? 'MODO IA' : 'MODO MANUAL';
     $('solarModePill').className = 'pill ' + (m === 'AI' ? 'ok' : 'warn');
     $('manualSolarBox').hidden = m !== 'MANUAL';
+    solarStopped = false;
+    if ($('solarStopInfo')) $('solarStopInfo').hidden = true;
     if (send) {
       if (m === 'AI') cmd('solar_auto');
       else cmd('solar_set', solarAngle);
     }
   }
 
+  let solarStopped = false;
+  function paintSolarStopped() {
+    solarStopped = true;
+    $('solarModePill').textContent = `PARADA EM ${solarAngle}°`;
+    $('solarModePill').className = 'pill bad';
+    $('btnSolarAi').className = 'btn';
+    $('btnSolarMan').className = 'btn';
+    $('btnSolarAi').textContent = 'Placa: Modo IA';
+    $('btnSolarMan').textContent = 'Placa: Modo Manual';
+    $('manualSolarBox').hidden = true;
+    if ($('solarStopInfo')) {
+      $('solarStopInfo').textContent = `Placa parada em ${solarAngle}° — toque em Modo IA ou Modo Manual para retomar.`;
+      $('solarStopInfo').hidden = false;
+    }
+  }
+
   function paintSolar(angle, left, right) {
     const deg = Math.max(20, Math.min(160, Math.round(angle)));
     solarAngle = deg;
-    $('solarAngle').textContent = String(deg);
+    if (solarStopped) paintSolarStopped();
+    animateNum('solarAngle', deg, (el, cur) => { el.textContent = String(Math.round(cur)); }, 520);
     const tilt = deg - 90; // 90 deg = horizontal (0 deg rotacao em torno da origem local 0,0)
     $('solarPanelGroup').style.transform = `rotate(${tilt}deg)`;
     if ($('solarSunGroup')) $('solarSunGroup').style.transform = `rotate(${tilt}deg)`;
@@ -628,8 +707,17 @@
       $('solarRange').value = String(deg);
       $('solarOut').textContent = String(deg);
     }
-    if (left != null) $('ldrL').textContent = String(Math.round(left));
-    if (right != null) $('ldrR').textContent = String(Math.round(right));
+    if (left != null) {
+      animateNum('ldrL', Math.round(left), (el, cur) => { el.textContent = String(Math.round(cur)); }, 380);
+    }
+    if (right != null) {
+      animateNum('ldrR', Math.round(right), (el, cur) => { el.textContent = String(Math.round(cur)); }, 380);
+    }
+    if (left != null && right != null && $('ldrDiffMeta')) {
+      const diff = Math.abs(Math.round(left) - Math.round(right));
+      const statusTxt = diff > 300 ? 'Alinhando (> 300)' : 'Estável (≤ 300)';
+      $('ldrDiffMeta').textContent = `Diferença: ${diff} · Zona morta: 300 (${statusTxt}) · Servo MG995 360°`;
+    }
   }
 
   /* ---- Comandos ---- */
@@ -644,6 +732,9 @@
         paintSolar(sim.angle, null, null);
       } else if (action === 'solar_auto') {
         solarMode = 'AI';
+      } else if (action === 'solar_stop') {
+        solarMode = 'MANUAL';
+        paintSolarStopped();
       } else if (action === 'soil_limits' && value) {
         log(`[DEMO] Limites de umidade ajustados: liga ≤ ${value.on}% · desliga ≥ ${value.off}%.`);
         return;
@@ -661,6 +752,210 @@
     sock.emit('send_command', payload);
     const detail = action === 'soil_limits' && value ? ` ${value.on}%–${value.off}%` : (value !== undefined ? ` ${value}` : '');
     log(`Comando enviado: ${action}${detail}.`);
+  }
+
+  function cmdForDevice(deviceId, action, value) {
+    if (isDemo) {
+      cmd(action, value);
+      return;
+    }
+    if (!sock || !sock.connected) {
+      log('Sem conexão com o servidor para enviar comando.', 'warn');
+      return;
+    }
+    const payload = action === 'soil_limits' && value
+      ? { action, on: value.on, off: value.off, deviceId }
+      : (value === undefined ? { action, deviceId } : { action, value, deviceId });
+    sock.emit('send_command', payload);
+    const detail = action === 'soil_limits' && value ? ` ${value.on}%–${value.off}%` : (value !== undefined ? ` ${value}` : '');
+    log(`Comando enviado [${deviceId}]: ${action}${detail}.`);
+  }
+
+  /* ---- Abas Principais, Consenso Regional & Multi-ESP32 ---- */
+  function switchTab(tabName) {
+    activeTab = tabName || 'overview';
+    document.querySelectorAll('.tab-btn[data-tab]').forEach((btn) => {
+      const on = btn.dataset.tab === activeTab;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    document.querySelectorAll('[data-tab-section]').forEach((sec) => {
+      sec.hidden = activeTab !== 'all' && sec.dataset.tabSection !== activeTab;
+    });
+    if (activeTab === 'costs' || activeTab === 'all') {
+      requestAnimationFrame(() => draw());
+    }
+  }
+
+  function computeLocalRegional() {
+    const now = Date.now();
+    const ids = Object.keys({ ...deviceConfigs, ...devicesMap });
+    const online = [];
+    const soils = [];
+    const temps = [];
+    const hums = [];
+    let totalWaterMl = 0;
+    let activeValves = 0;
+
+    for (const id of ids) {
+      const d = devicesMap[id];
+      if (!d || !d.payload) continue;
+      if (now - (d.at || 0) <= C.STALE_MS * 2) online.push(id);
+      const p = d.payload;
+      if (p.soil && typeof p.soil.pct === 'number') soils.push(p.soil.pct);
+      if (p.air && p.air.fault !== true && typeof p.air.temp === 'number' && typeof p.air.hum === 'number') {
+        temps.push(p.air.temp);
+        hums.push(p.air.hum);
+      }
+      if (p.relay) {
+        if (p.relay.on) activeValves += 1;
+        if (typeof p.relay.totalMl === 'number') totalWaterMl += p.relay.totalMl;
+      }
+    }
+    const avg = (a) => (a.length ? Math.round((a.reduce((x, y) => x + y, 0) / a.length) * 10) / 10 : null);
+    const dhtTemp = avg(temps);
+    const dhtHum = avg(hums);
+    const effTemp = dhtTemp !== null ? dhtTemp : openMeteo.temp;
+    const effHum = dhtHum !== null ? dhtHum : openMeteo.hum;
+    const airSource = dhtTemp !== null ? (temps.length > 1 ? `consenso-${temps.length}-dht11` : 'dht11') : (openMeteo.temp != null ? 'open-meteo' : null);
+    const rainRule = evaluateRainRule(rainProb, effTemp, effHum);
+    return {
+      onlineCount: online.length,
+      totalDevices: ids.length,
+      dhtCount: temps.length,
+      avgSoil: avg(soils),
+      avgTemp: effTemp,
+      avgHum: effHum,
+      totalWaterMl: Math.round(totalWaterMl),
+      activeValves,
+      airSource,
+      rainRule,
+    };
+  }
+
+  function paintRegional() {
+    const r = regionalSummary || computeLocalRegional();
+    const allIds = Object.keys({ ...deviceConfigs, ...devicesMap });
+    if ($('regOnlinePill')) {
+      $('regOnlinePill').textContent = `${r.onlineCount || 0} / ${Math.max(allIds.length, r.totalDevices || 0)} ONLINE`;
+      $('regOnlinePill').className = 'pill ' + ((r.onlineCount || 0) > 0 ? 'ok' : 'warn');
+    }
+    if ($('regSourcePill')) {
+      const src = r.airSource || 'aguardando';
+      $('regSourcePill').textContent = String(src).toUpperCase();
+      $('regSourcePill').className = 'pill ' + (String(src).includes('dht11') ? 'ok' : String(src).includes('open') ? 'warn' : '');
+    }
+    if ($('regSoil')) $('regSoil').textContent = r.avgSoil == null ? '--%' : `${r.avgSoil.toFixed(1)}%`;
+    if ($('regTemp')) $('regTemp').textContent = r.avgTemp == null ? '--°C' : `${r.avgTemp.toFixed(1)}°C`;
+    if ($('regHum')) $('regHum').textContent = r.avgHum == null ? '--%' : `${r.avgHum.toFixed(1)}%`;
+    if ($('regDhtSub')) $('regDhtSub').textContent = `${r.dhtCount || 0} sensor(es) DHT11 ativo(s)`;
+    if ($('regWater')) {
+      $('regWater').innerHTML = '';
+      $('regWater').append(`${r.totalWaterMl || 0} `);
+      const sm = document.createElement('small'); sm.textContent = 'mL'; $('regWater').append(sm);
+    }
+    if ($('regValves')) $('regValves').textContent = `${r.activeValves || 0} válvula(s) aberta(s)`;
+    if ($('regDecision')) {
+      const blocked = r.rainRule && r.rainRule.blocked;
+      $('regDecision').textContent = blocked
+        ? 'Decisão coletiva (Regra de 3 Composta): chuva forte compatível com a média regional — irrigação automática pausada para economizar água.'
+        : 'Decisão coletiva: média atmosférica regional favorável; cada ESP32 irriga somente dentro da faixa da sua planta.';
+    }
+
+    const grid = $('regDeviceGrid');
+    if (grid) {
+      grid.textContent = '';
+      allIds.forEach((id) => {
+        const cfg = deviceConfigs[id] || { name: id, crop: 'Padrão HORTI.A' };
+        const snap = devicesMap[id];
+        const online = snap && (Date.now() - (snap.at || 0) <= C.STALE_MS * 2);
+        const p = snap && snap.payload ? snap.payload : null;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'reg-item';
+        const top = document.createElement('div');
+        top.className = 'card-top';
+        const nm = document.createElement('strong'); nm.textContent = id;
+        const st = document.createElement('span');
+        st.className = 'pill ' + (online ? 'ok' : '');
+        st.textContent = online ? 'ONLINE' : 'OFFLINE';
+        top.append(nm, st);
+
+        const cropEl = document.createElement('span');
+        cropEl.className = 'e-sub';
+        cropEl.textContent = `${cfg.name} · ${(p && p.crop) || cfg.crop}`;
+
+        const statsEl = document.createElement('span');
+        statsEl.className = 'sub';
+        const sPct = p && p.soil && p.soil.pct != null ? `${Number(p.soil.pct).toFixed(1)}%` : '--%';
+        const tC = p && p.air && !p.air.fault && p.air.temp != null ? `${Number(p.air.temp).toFixed(1)}°C` : '--°C';
+        statsEl.textContent = `Solo: ${sPct} · DHT11: ${tC}`;
+        btn.append(top, cropEl, statsEl);
+        btn.addEventListener('click', () => {
+          activeDeviceId = id;
+          renderDevicesUI();
+          switchTab('devices');
+        });
+        grid.append(btn);
+      });
+    }
+  }
+
+  function renderDevicesUI() {
+    const sub = $('espSubTabs');
+    if (!sub) return;
+    const allIds = Object.keys({ ...deviceConfigs, ...devicesMap });
+    if (!allIds.includes(activeDeviceId) && allIds.length) activeDeviceId = allIds[0];
+
+    sub.textContent = '';
+    allIds.forEach((id) => {
+      const snap = devicesMap[id];
+      const online = snap && (Date.now() - (snap.at || 0) <= C.STALE_MS * 2);
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'subtab-btn' + (id === activeDeviceId ? ' active' : '');
+      const dot = document.createElement('span');
+      dot.className = online ? 'dot-on' : 'dot-off';
+      b.append(dot, document.createTextNode(id));
+      b.addEventListener('click', () => {
+        activeDeviceId = id;
+        renderDevicesUI();
+      });
+      sub.append(b);
+    });
+
+    const cfg = deviceConfigs[activeDeviceId] || { name: activeDeviceId, crop: 'Padrão HORTI.A', soilOn: 20, soilOff: 85 };
+    const snap = devicesMap[activeDeviceId];
+    const p = snap && snap.payload ? snap.payload : null;
+    const online = snap && (Date.now() - (snap.at || 0) <= C.STALE_MS * 2);
+
+    if ($('devTitle')) $('devTitle').textContent = `${activeDeviceId} · ${cfg.name}`;
+    if ($('devStatusPill')) {
+      $('devStatusPill').textContent = online ? 'ONLINE' : snap ? 'OFFLINE' : 'AGUARDANDO';
+      $('devStatusPill').className = 'pill ' + (online ? 'ok' : snap ? 'warn' : '');
+    }
+    if ($('devNameInput') && document.activeElement !== $('devNameInput')) $('devNameInput').value = cfg.name || activeDeviceId;
+    if ($('devCropSelect') && document.activeElement !== $('devCropSelect')) {
+      const optExists = Array.from($('devCropSelect').options).some((o) => o.value === cfg.crop);
+      if (optExists) $('devCropSelect').value = cfg.crop;
+    }
+    if ($('devSoilOnInput') && document.activeElement !== $('devSoilOnInput')) $('devSoilOnInput').value = String(cfg.soilOn ?? 20);
+    if ($('devSoilOffInput') && document.activeElement !== $('devSoilOffInput')) $('devSoilOffInput').value = String(cfg.soilOff ?? 85);
+
+    if ($('devSoilVal')) $('devSoilVal').textContent = p && p.soil && p.soil.pct != null ? `${Number(p.soil.pct).toFixed(1)}%` : '--%';
+    if ($('devTempVal')) $('devTempVal').textContent = p && p.air && !p.air.fault && p.air.temp != null ? `${Number(p.air.temp).toFixed(1)}°C` : '--°C';
+    if ($('devHumVal')) $('devHumVal').textContent = p && p.air && !p.air.fault && p.air.hum != null ? `${Number(p.air.hum).toFixed(1)}%` : '--%';
+    if ($('devWaterVal')) $('devWaterVal').textContent = p && p.relay && p.relay.totalMl != null ? `${Math.round(p.relay.totalMl)} mL` : '0 mL';
+    if ($('devValvePill')) {
+      const vOn = Boolean(p && p.relay && p.relay.on);
+      $('devValvePill').textContent = vOn ? 'VÁLVULA ABERTA' : 'VÁLVULA FECHADA';
+      $('devValvePill').className = 'pill ' + (vOn ? 'ok' : '');
+    }
+    if ($('devRssiMeta')) {
+      const rssi = p && p.rssi != null ? `${p.rssi} dBm` : '-- dBm';
+      const up = p && p.uptimeS != null ? `${Math.floor(p.uptimeS / 60)} min` : '--';
+      $('devRssiMeta').textContent = `Wi-Fi RSSI: ${rssi} · Uptime: ${up}`;
+    }
   }
 
   /* ---- Classificacao meteorologica (chuva e vento) ---- */
@@ -698,8 +993,16 @@
     const eff = getEffectiveAtmosphere();
     const waitingFirst = !isDemo && !hasConnectedOnce && eff.source === 'none';
 
-    $('temp').textContent = eff.temp == null ? (waitingFirst ? '0.0°C' : '--°C') : eff.temp.toFixed(1) + '°C';
-    $('hum').textContent = 'Umidade do ar: ' + (eff.hum == null ? (waitingFirst ? '0.0' : '--') : eff.hum.toFixed(1)) + '%';
+    if (eff.temp == null) {
+      animateNum('temp', null, (el) => { el.textContent = waitingFirst ? '0.0°C' : '--°C'; });
+    } else {
+      animateNum('temp', eff.temp, (el, cur) => { el.textContent = cur.toFixed(1) + '°C'; }, 480);
+    }
+    if (eff.hum == null) {
+      animateNum('hum', null, (el) => { el.textContent = 'Umidade do ar: ' + (waitingFirst ? '0.0' : '--') + '%'; });
+    } else {
+      animateNum('hum', eff.hum, (el, cur) => { el.textContent = 'Umidade do ar: ' + cur.toFixed(1) + '%'; }, 480);
+    }
 
     const pill = $('dhtSourcePill');
     if (eff.source === 'dht11') {
@@ -819,6 +1122,11 @@
 
     const fromFrozenRestore = opts.frozenRestore === true;
     const rxTime = opts.at || Date.now();
+    const devId = String(p.deviceId || 'esp32-001');
+    devicesMap[devId] = { payload: p, rainRule: serverRainRule || null, at: rxTime };
+    if (!deviceConfigs[devId]) {
+      deviceConfigs[devId] = { name: devId, crop: p.crop || 'Padrão HORTI.A', soilOn: soilOn, soilOff: soilOff };
+    }
     lastSnapshotAt = rxTime;
     hasConnectedOnce = true;
 
@@ -845,7 +1153,7 @@
         paintSoilLimits();
       }
     }
-    $('soil').textContent = pct.toFixed(1) + '%';
+    animateNum('soil', pct, (el, cur) => { el.textContent = cur.toFixed(1) + '%'; }, 480);
     const meter = $('soilMeter');
     meter.setAttribute('aria-valuenow', String(Math.round(pct)));
     meter.dataset.level = pct < soilOn ? 'dry' : 'ok';
@@ -870,11 +1178,13 @@
     const cycleMl = Math.round(Number(relay.cycleMl) || 0);
     const flowLpm = num(Number(relay.flowLpm)) || C.VALVE_FLOW_LPM;
     const flowMlS = num(Number(relay.flowMlS)) || (flowLpm * 1000) / 60;
-    $('water').innerHTML = '';
-    $('water').append(totalMl + ' ');
-    const u = document.createElement('small');
-    u.textContent = 'mL';
-    $('water').append(u);
+    animateNum('water', totalMl, (el, cur) => {
+      el.innerHTML = '';
+      el.append(Math.round(cur) + ' ');
+      const u = document.createElement('small');
+      u.textContent = 'mL';
+      el.append(u);
+    }, 480);
     $('waterLiters').textContent = `${(totalMl / 1000).toFixed(2).replace('.', ',')} L acumulados · Ciclo: ${cycleMl} mL`;
     $('flowMeta').textContent = `Vazão nominal: ${flowLpm.toFixed(1).replace('.', ',')} L/min (${flowMlS.toFixed(0)} mL/s)`;
     updateMonthlyWaterLedger(totalMl, !fromFrozenRestore);
@@ -888,8 +1198,12 @@
     }
 
     // Placa Solar + Energia (kWh)
-    if (solar.mode === 'manual' && solarMode !== 'MANUAL') setSolarMode('MANUAL', false);
-    if (solar.mode === 'auto' && solarMode !== 'AI') setSolarMode('AI', false);
+    if (solar.mode === 'manual' && (solarMode !== 'MANUAL' || solarStopped)) setSolarMode('MANUAL', false);
+    if (solar.mode === 'auto' && (solarMode !== 'AI' || solarStopped)) setSolarMode('AI', false);
+    if (solar.mode === 'stopped') {
+      if (solarMode !== 'MANUAL') setSolarMode('MANUAL', false);
+      paintSolarStopped();
+    }
     if (solar.angle != null) {
       paintSolar(Number(solar.angle), solar.left, solar.right);
     }
@@ -937,6 +1251,8 @@
     draw();
     anomaly(pct, soil.fault === true);
     linkState();
+    paintRegional();
+    renderDevicesUI();
   }
 
   function setStatus(soil, relay, rainBlocked, rainIndex) {
@@ -1572,6 +1888,7 @@
     });
     sock.on('telemetry_update', (ev) => {
       if (ev && ev.payload && typeof ev.payload === 'object') {
+        if (ev.regional) regionalSummary = ev.regional;
         ingest(ev.payload, ev.rainRule);
       }
     });
@@ -1631,6 +1948,11 @@
       paintMonthlyTariff(lastMonthlyKwh);
       paintMonthlyWaterCost(lastMonthlyWaterL);
     }
+    if (st.devices && typeof st.devices === 'object') {
+      deviceConfigs = { ...deviceConfigs, ...st.devices };
+      renderDevicesUI();
+      paintRegional();
+    }
   }
 
   let dbSyncInFlight = false;
@@ -1650,6 +1972,20 @@
       if (!data || !data.ok) return;
 
       if (data.settings) applyRemoteSettings(data.settings);
+      if (data.devices && typeof data.devices === 'object') {
+        for (const [id, snap] of Object.entries(data.devices)) {
+          if (snap && snap.payload) {
+            devicesMap[id] = {
+              payload: snap.payload,
+              rainRule: snap.rainRule || null,
+              at: Date.parse(snap.receivedAt) || Date.now(),
+            };
+          }
+        }
+      }
+      if (data.regional) regionalSummary = data.regional;
+      paintRegional();
+      renderDevicesUI();
 
       if (data.energyDays && typeof data.energyDays === 'object') {
         for (const [k, v] of Object.entries(data.energyDays)) {
@@ -2065,8 +2401,46 @@
     }
   });
 
+  document.querySelectorAll('.tab-btn[data-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  });
+  if ($('btnGoDevices')) $('btnGoDevices').addEventListener('click', () => switchTab('devices'));
+  if ($('btnAddEsp')) {
+    $('btnAddEsp').addEventListener('click', () => {
+      const idx = Object.keys(deviceConfigs).length + 1;
+      const newId = `esp32-${String(idx).padStart(3, '0')}`;
+      deviceConfigs[newId] = { name: `Canteiro ${String(idx).padStart(2, '0')}`, crop: 'Padrão HORTI.A', soilOn: 20, soilOff: 85 };
+      activeDeviceId = newId;
+      pushSettingsToDb({ devices: { [newId]: deviceConfigs[newId] } });
+      renderDevicesUI();
+      paintRegional();
+    });
+  }
+  if ($('btnSaveDevice')) {
+    $('btnSaveDevice').addEventListener('click', () => {
+      const name = ($('devNameInput').value || activeDeviceId).trim();
+      const crop = $('devCropSelect').value;
+      const sOn = Math.max(5, Math.min(85, Math.round(Number($('devSoilOnInput').value) || 20)));
+      const sOff = Math.max(sOn + 10, Math.min(95, Math.round(Number($('devSoilOffInput').value) || 85)));
+      deviceConfigs[activeDeviceId] = { name, crop, soilOn: sOn, soilOff: sOff };
+      pushSettingsToDb({ devices: { [activeDeviceId]: deviceConfigs[activeDeviceId] } });
+      cmdForDevice(activeDeviceId, 'soil_limits', { on: sOn, off: sOff });
+      renderDevicesUI();
+      paintRegional();
+      log(`Cultura de ${activeDeviceId} salva: ${crop} (${sOn}%–${sOff}%).`);
+    });
+  }
+  if ($('btnDevAi')) $('btnDevAi').addEventListener('click', () => cmdForDevice(activeDeviceId, 'relay_auto'));
+  if ($('btnDevOpen')) $('btnDevOpen').addEventListener('click', () => cmdForDevice(activeDeviceId, 'relay_on', 60));
+  if ($('btnDevClose')) $('btnDevClose').addEventListener('click', () => cmdForDevice(activeDeviceId, 'relay_off'));
+
   $('btnSolarAi').addEventListener('click', () => setSolarMode('AI', true));
   $('btnSolarMan').addEventListener('click', () => setSolarMode('MANUAL', true));
+  $('btnSolarStop').addEventListener('click', () => {
+    cmd('solar_stop');
+    if (solarMode !== 'MANUAL') setSolarMode('MANUAL', false);
+    paintSolarStopped();
+  });
   $('solarRange').addEventListener('input', (e) => {
     $('solarOut').textContent = e.target.value;
     paintSolar(Number(e.target.value), null, null);
@@ -2272,5 +2646,8 @@
   }
   updateInstallButtons();
 
+  switchTab('overview');
+  paintRegional();
+  renderDevicesUI();
   restoreSession();
 })();

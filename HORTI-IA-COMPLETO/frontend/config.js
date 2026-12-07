@@ -4,7 +4,7 @@
 // Exemplo: 'https://horti-a-backend-xxxx.onrender.com' (sem barra "/" no final)
 // ============================================================================
 window.HORTI_CONFIG = {
-  BACKEND_URL: 'https://horti-a-backend.onrender.com',
+  BACKEND_URL: 'https://horti-a.onrender.com',
   LAT: -5.0892,
   LON: -42.8019,
   TIMEZONE: 'America/Fortaleza',
@@ -15,5 +15,5 @@ window.HORTI_CONFIG = {
   BATCH: 125,
   MAX_BLOCKS: 5,
   POINTS: 30,
-  PERIOD: 5000,
+  PERIOD: 2000,
 };

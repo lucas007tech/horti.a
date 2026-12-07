@@ -58,7 +58,7 @@
       <div>
         <h1>
           HORTI.A
-          <span class="pill ok">SYNC: 5S</span>
+          <span class="pill ok">SYNC: 2S</span>
           <span class="pill" id="link">...</span>
           <span class="pill" id="userBadge">OPERADOR</span>
         </h1>
@@ -74,8 +74,57 @@
 
     <div id="banner" class="banner" role="status" hidden></div>
 
+    <!-- Navegação Principal por Abas -->
+    <nav class="tab-bar" role="tablist" aria-label="Páginas do sistema HORTI.A">
+      <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="overview">Visão Geral &amp; Região</button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="devices">ESP32s &amp; Plantas</button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="solar">Placa Solar &amp; LDRs</button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="costs">Custos &amp; Histórico</button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="all">Tudo em 1</button>
+    </nav>
+
+    <!-- Consenso Regional Multi-ESP32 (Página Visão Geral) -->
+    <section class="card regional-card" data-tab-section="overview" aria-labelledby="h-regional">
+      <div class="row">
+        <div>
+          <div class="title-inline">
+            <h3 id="h-regional">Consenso Regional &amp; Média das ESP32s</h3>
+            <span class="pill ok" id="regOnlinePill">0 / 3 ONLINE</span>
+            <span class="pill" id="regSourcePill">AGUARDANDO</span>
+          </div>
+          <p class="sub" id="regDecision">Aguardando leitura dos sensores DHT11 e previsão regional para decisão coletiva de economia hídrica.</p>
+        </div>
+        <div class="row-btns">
+          <button type="button" class="btn" id="btnGoDevices">Gerenciar ESP32s</button>
+        </div>
+      </div>
+      <div class="energy-strip" style="margin-top:14px;padding-top:14px">
+        <div class="energy-box">
+          <span class="e-lbl">Média Solo (Região)</span>
+          <strong class="e-val g" id="regSoil">--%</strong>
+          <span class="e-sub" id="regSoilSub">Todas as ESPs online</span>
+        </div>
+        <div class="energy-box">
+          <span class="e-lbl">Média Temp. DHT11</span>
+          <strong class="e-val a" id="regTemp">--°C</strong>
+          <span class="e-sub" id="regDhtSub">0 sensores DHT11 ativos</span>
+        </div>
+        <div class="energy-box">
+          <span class="e-lbl">Média Umidade do Ar</span>
+          <strong class="e-val c" id="regHum">--%</strong>
+          <span class="e-sub">Consenso atmosférico local</span>
+        </div>
+        <div class="energy-box">
+          <span class="e-lbl">Água Total / Válvulas</span>
+          <strong class="e-val i" id="regWater">0 <small>mL</small></strong>
+          <span class="e-sub" id="regValves">0 válvulas abertas</span>
+        </div>
+      </div>
+      <div id="regDeviceGrid" class="reg-grid"></div>
+    </section>
+
     <!-- Barra 1: Modo de Operação do Sistema (Válvula Solenoide 12V) -->
-    <section class="card row" aria-labelledby="h-irr">
+    <section class="card row" data-tab-section="overview" aria-labelledby="h-irr">
       <div class="mode-info">
         <div class="title-inline">
           <h3 id="h-irr">Modo de Operação do Sistema</h3>
@@ -95,7 +144,7 @@
     </section>
 
     <!-- Grid de 4 KPIs (fiel à paleta verde / âmbar / ciano / índigo) -->
-    <div class="grid">
+    <div class="grid" data-tab-section="overview">
       <section class="card">
         <h4>Umidade do solo (resistivo · YL-69)</h4>
         <div class="big g" id="soil">--%</div>
@@ -152,8 +201,93 @@
       </section>
     </div>
 
+    <!-- Página Dedicada: Múltiplas ESP32s & Culturas -->
+    <section class="card devices-section" data-tab-section="devices" aria-labelledby="h-devices" hidden>
+      <div class="row">
+        <div>
+          <h3 id="h-devices">Unidades ESP32 &amp; Plantios</h3>
+          <p class="sub">Selecione uma ESP32 para configurar a planta, limites de umidade e acionar a válvula individualmente</p>
+        </div>
+        <div class="row-btns">
+          <button type="button" class="btn" id="btnAddEsp">+ Adicionar ESP32</button>
+        </div>
+      </div>
+
+      <div id="espSubTabs" class="subtab-bar" role="tablist" aria-label="Selecionar ESP32"></div>
+
+      <div class="dev-detail-grid">
+        <article class="cost-box">
+          <div class="card-top">
+            <span class="e-lbl" id="devTitle">esp32-001</span>
+            <span class="pill" id="devStatusPill">AGUARDANDO</span>
+          </div>
+          <div class="tariff-row" style="margin-top:6px">
+            <div>
+              <label class="e-lbl" for="devNameInput">Nome do canteiro</label>
+              <input id="devNameInput" type="text" placeholder="Ex.: Canteiro 01">
+            </div>
+            <div>
+              <label class="e-lbl" for="devCropSelect">Planta / Cultura</label>
+              <select id="devCropSelect" class="crop-select" style="padding:10px 12px;font-size:13px">
+                <option value="Alface / Folhosas">Alface / Folhosas (40%–80%)</option>
+                <option value="Tomate / Pimentão">Tomate / Pimentão (30%–75%)</option>
+                <option value="Coentro / Cheiro-verde">Coentro / Cheiro-verde (35%–80%)</option>
+                <option value="Ervas / Temperos">Ervas / Temperos (25%–65%)</option>
+                <option value="Cactos / Suculentas">Cactos / Suculentas (15%–45%)</option>
+                <option value="Padrão HORTI.A">Padrão HORTI.A (20%–85%)</option>
+              </select>
+            </div>
+          </div>
+          <div class="tariff-row" style="margin-top:8px">
+            <div>
+              <label class="e-lbl" for="devSoilOnInput">Liga irrigação (&le; %)</label>
+              <input id="devSoilOnInput" class="num-in" style="width:100%" type="number" min="5" max="85" value="20">
+            </div>
+            <div>
+              <label class="e-lbl" for="devSoilOffInput">Desliga irrigação (&ge; %)</label>
+              <input id="devSoilOffInput" class="num-in" style="width:100%" type="number" min="15" max="95" value="85">
+            </div>
+          </div>
+          <div class="row-btns" style="margin-top:10px">
+            <button type="button" class="btn on-ai" id="btnSaveDevice">Salvar Cultura &amp; Sincronizar</button>
+            <span class="e-sub" id="devRssiMeta">Wi-Fi RSSI: -- dBm · Uptime: --</span>
+          </div>
+        </article>
+
+        <article class="cost-box">
+          <div class="card-top">
+            <span class="e-lbl">Telemetria &amp; Controle Individual</span>
+            <span class="pill" id="devValvePill">VÁLVULA FECHADA</span>
+          </div>
+          <div class="energy-strip" style="margin-top:6px;padding-top:10px">
+            <div class="energy-box">
+              <span class="e-lbl">Solo (ESP selecionada)</span>
+              <strong class="e-val g" id="devSoilVal">--%</strong>
+            </div>
+            <div class="energy-box">
+              <span class="e-lbl">DHT11 Temp.</span>
+              <strong class="e-val a" id="devTempVal">--°C</strong>
+            </div>
+            <div class="energy-box">
+              <span class="e-lbl">DHT11 Umidade Ar</span>
+              <strong class="e-val c" id="devHumVal">--%</strong>
+            </div>
+            <div class="energy-box">
+              <span class="e-lbl">Água Irrigada</span>
+              <strong class="e-val i" id="devWaterVal">0 mL</strong>
+            </div>
+          </div>
+          <div class="row-btns" style="margin-top:10px">
+            <button type="button" class="btn on-ai" id="btnDevAi" data-needs-conn>ESP: Modo IA</button>
+            <button type="button" class="btn" id="btnDevOpen" data-needs-conn>Abrir Válvula (60s)</button>
+            <button type="button" class="btn btn-out" id="btnDevClose" data-needs-conn>Fechar Válvula</button>
+          </div>
+        </article>
+      </div>
+    </section>
+
     <!-- Barra 2: Rastreamento Solar da Placa (Ângulo + Modo IA/Manual + Energia em kWh) -->
-    <section class="card solar-section" aria-labelledby="h-solar">
+    <section class="card solar-section" data-tab-section="solar" aria-labelledby="h-solar">
       <div class="row solar-bar">
         <div class="solar-left">
         <svg id="solarSvg" viewBox="0 0 240 138" class="solar-svg" role="img" aria-label="Ângulo atual da placa solar">
@@ -280,6 +414,8 @@
           </div>
           <div class="solar-num c"><span id="solarAngle">90</span><small>°</small></div>
           <p class="sub">LDR Esq: <b class="txt-hi" id="ldrL">--</b> · LDR Dir: <b class="txt-hi" id="ldrR">--</b></p>
+          <p class="sub" id="ldrDiffMeta" style="margin-top:3px">Diferença: -- · Zona morta: 300 · Servo MG995 360°</p>
+          <p class="sub" id="solarStopInfo" style="color:#fb7185;font-weight:700;margin-top:6px" hidden></p>
         </div>
       </div>
 
@@ -287,6 +423,7 @@
         <div class="row-btns">
           <button type="button" class="btn on-ai" id="btnSolarAi" data-needs-conn>Placa: Modo IA (Ativo)</button>
           <button type="button" class="btn" id="btnSolarMan" data-needs-conn>Placa: Modo Manual</button>
+          <button type="button" class="btn btn-out" id="btnSolarStop" data-needs-conn>Parar placa</button>
         </div>
           <div id="manualSolarBox" class="solar-manual" hidden>
             <label for="solarRange" class="sub">Ângulo manual: <output id="solarOut" for="solarRange" class="txt-hi">90</output>°</label>
@@ -334,7 +471,7 @@
     </section>
 
     <!-- Seção Dedicada: Custos Mensais (Energia Elétrica + Água Irrigada) -->
-    <section class="card costs-section" aria-labelledby="h-costs">
+    <section class="card costs-section" data-tab-section="costs" aria-labelledby="h-costs">
       <div class="row">
         <div>
           <h3 id="h-costs">Custos Mensais · Energia &amp; Água</h3>
@@ -415,10 +552,10 @@
     </section>
 
     <!-- Card Principal do Gráfico (fiel ao horti.a dashboard) -->
-    <section class="card" aria-labelledby="h-chart">
+    <section class="card" data-tab-section="costs" aria-labelledby="h-chart">
       <div class="row">
         <div>
-          <h3 id="h-chart">Histórico de Telemetria (atualização a cada 5s)</h3>
+          <h3 id="h-chart">Histórico de Telemetria (atualização a cada 2s)</h3>
           <p class="sub">Progresso do lote atual (125 amostras) e blocos unificados (máx. 5 em loop FIFO)</p>
         </div>
         <div class="row-btns">
@@ -430,7 +567,7 @@
     </section>
 
     <!-- Registro de Operações (discreto no mesmo padrão de card) -->
-    <section class="card log-card" aria-labelledby="h-log">
+    <section class="card log-card" data-tab-section="overview" aria-labelledby="h-log">
       <div class="row">
         <div>
           <h3 id="h-log">Registro de Operações &amp; Confirmações</h3>

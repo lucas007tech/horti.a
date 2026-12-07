@@ -1,6 +1,6 @@
 'use strict';
 
-const CACHE = 'horti-shell-v12';
+const CACHE = 'horti-shell-v16';
 const SHELL = [
   './', 'index.html', 'styles.css', 'app.js', 'config.js', 'manifest.webmanifest',
   'vendor/socket.io.min.js', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png',

@@ -269,8 +269,75 @@ function evaluateRainSuppression({ rain, airTemp, airHum }) {
 
 /* ------------------------------------------------------------------- State */
 
-const createState = () => ({ lastTelemetry: null, weather: null, mqttConnected: false, lastMqttError: null });
+const createState = () => ({
+  lastTelemetry: null,
+  devices: {},
+  regional: null,
+  weather: null,
+  mqttConnected: false,
+  lastMqttError: null,
+});
 const defaultState = createState();
+
+function computeRegionalConsensus(state, staleMs = 60000, nowMs = Date.now()) {
+  const entries = Object.values((state && state.devices) || {});
+  const online = entries.filter((ev) => {
+    const t = Date.parse(ev && ev.receivedAt);
+    return Number.isFinite(t) && (nowMs - t) <= staleMs;
+  });
+
+  const temps = [];
+  const hums = [];
+  const soils = [];
+  let totalWaterMl = 0;
+  let activeValves = 0;
+
+  for (const ev of online) {
+    const p = ev.payload || {};
+    if (p.soil && typeof p.soil.pct === 'number' && Number.isFinite(p.soil.pct)) {
+      soils.push(p.soil.pct);
+    }
+    if (p.air && p.air.fault !== true && typeof p.air.temp === 'number' && Number.isFinite(p.air.temp) && typeof p.air.hum === 'number' && Number.isFinite(p.air.hum)) {
+      temps.push(p.air.temp);
+      hums.push(p.air.hum);
+    }
+    if (p.relay) {
+      if (p.relay.on === true) activeValves += 1;
+      if (typeof p.relay.totalMl === 'number' && Number.isFinite(p.relay.totalMl)) totalWaterMl += p.relay.totalMl;
+    }
+  }
+
+  const avg = (arr) => (arr.length ? Math.round((arr.reduce((a, b) => a + b, 0) / arr.length) * 10) / 10 : null);
+  const dhtTemp = avg(temps);
+  const dhtHum = avg(hums);
+  const useOpenMeteo = (dhtTemp === null || dhtHum === null) && Boolean(state.weather && typeof state.weather.temp === 'number' && typeof state.weather.hum === 'number');
+  const effTemp = dhtTemp !== null ? dhtTemp : useOpenMeteo ? state.weather.temp : null;
+  const effHum = dhtHum !== null ? dhtHum : useOpenMeteo ? state.weather.hum : null;
+  const airSource = dhtTemp !== null ? (temps.length > 1 ? `consenso-${temps.length}-dht11` : 'dht11') : useOpenMeteo ? 'open-meteo' : null;
+
+  const rainRule = {
+    ...evaluateRainSuppression({
+      rain: state.weather ? state.weather.rain : null,
+      airTemp: effTemp,
+      airHum: effHum,
+    }),
+    source: airSource,
+  };
+
+  return {
+    onlineCount: online.length,
+    totalDevices: entries.length,
+    dhtCount: temps.length,
+    avgTemp: effTemp,
+    avgHum: effHum,
+    avgSoil: avg(soils),
+    totalWaterMl: Math.round(totalWaterMl),
+    activeValves,
+    airSource,
+    rainRule,
+    updatedAt: new Date(nowMs).toISOString(),
+  };
+}
 
 /* ------------------------------------------------- MQTT -> Socket.io bridge */
 
@@ -359,6 +426,14 @@ function attachMqttBridge({
     const airHum = dhtValid ? air.hum : useOpenMeteo ? state.weather.hum : null;
     const airSource = dhtValid ? 'dht11' : useOpenMeteo ? 'open-meteo' : null;
 
+    const deviceId = String(payload.deviceId || receivedTopic.split('/')[1] || 'esp32-001');
+    if (!state.devices || typeof state.devices !== 'object') state.devices = {};
+    const prelimEvent = { topic: receivedTopic, payload, receivedAt: new Date().toISOString() };
+    state.devices[deviceId] = prelimEvent;
+
+    const regional = computeRegionalConsensus(state);
+    state.regional = regional;
+
     const rainRule = {
       ...evaluateRainSuppression({
         rain: state.weather ? state.weather.rain : null,
@@ -368,7 +443,8 @@ function attachMqttBridge({
       source: airSource,
     };
 
-    const event = { topic: receivedTopic, payload, rainRule, receivedAt: new Date().toISOString() };
+    const event = { topic: receivedTopic, payload, rainRule, regional, receivedAt: prelimEvent.receivedAt };
+    state.devices[deviceId] = event;
     state.lastTelemetry = event;
     ioInstance.emit('telemetry_update', event);
 
@@ -555,8 +631,9 @@ function startWeatherPolling({
   lat = process.env.WEATHER_LAT || '-5.0892',
   lon = process.env.WEATHER_LON || '-42.8019',
   timezone = process.env.WEATHER_TZ || 'America/Fortaleza',
-  intervalMs = 10 * 60 * 1000,
+  intervalMs = 15 * 60 * 1000,
   retryMs = 60 * 1000,
+  rateLimitMs = 30 * 60 * 1000,
   logger = console,
 }) {
   let timer = null;
@@ -571,8 +648,13 @@ function startWeatherPolling({
 
   async function refresh() {
     let ok = false;
+    let nextDelay = retryMs;
     try {
       const res = await fetchFn(url, { signal: AbortSignal.timeout(10000) });
+      if (res.status === 429) {
+        nextDelay = rateLimitMs;
+        throw new Error('HTTP 429 (rate limit - aguardando 30 min mantendo cache)');
+      }
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const weather = parseWeather(await res.json());
       if (!weather) throw new Error('resposta sem probabilidade de chuva');
@@ -583,12 +665,13 @@ function startWeatherPolling({
         db.saveWeather(weather).catch((err) => logger.warn(`[db] falha ao salvar clima: ${err.message}`));
       }
       ok = true;
+      nextDelay = intervalMs;
     } catch (err) {
       logger.warn(`[clima] falhou: ${err.message}`);
     }
     if (!stopped) {
       clearTimeout(timer);
-      timer = setTimeout(refresh, ok ? intervalMs : retryMs);
+      timer = setTimeout(refresh, ok ? intervalMs : nextDelay);
       if (timer.unref) timer.unref();
     }
     return ok;
@@ -735,9 +818,12 @@ function createApp({
     try {
       if (db && typeof db.getBootstrapState === 'function') {
         const boot = await db.getBootstrapState();
+        const mergedDevices = { ...(boot.devices || {}), ...(state.devices || {}) };
         return res.status(200).json({
           ok: true,
           ...boot,
+          devices: mergedDevices,
+          regional: state.regional || computeRegionalConsensus({ devices: mergedDevices, weather: state.weather || boot.weather }),
           lastTelemetry: state.lastTelemetry || boot.lastTelemetry,
           weather: state.weather || boot.weather,
         });
@@ -745,6 +831,8 @@ function createApp({
       return res.status(200).json({
         ok: true,
         lastTelemetry: state.lastTelemetry,
+        devices: state.devices || {},
+        regional: state.regional || computeRegionalConsensus(state),
         weather: state.weather,
         raw: [],
         blocks: [],
@@ -758,6 +846,42 @@ function createApp({
     } catch (err) {
       logger.error(`[api] erro em /api/bootstrap: ${err.message}`);
       return res.status(500).json({ ok: false, error: 'Erro ao carregar estado do banco de dados.' });
+    }
+  });
+
+  app.get('/api/devices', requireAuth, async (req, res) => {
+    try {
+      const settings = db ? await db.getSettings() : DEFAULT_SETTINGS;
+      const dbDevices = db && typeof db.getDeviceSnapshots === 'function' ? await db.getDeviceSnapshots() : {};
+      const snapshots = { ...dbDevices, ...(state.devices || {}) };
+      return res.status(200).json({
+        ok: true,
+        configs: settings.devices || DEFAULT_SETTINGS.devices,
+        snapshots,
+        regional: computeRegionalConsensus({ devices: snapshots, weather: state.weather }),
+      });
+    } catch (err) {
+      logger.error(`[api] erro em GET /api/devices: ${err.message}`);
+      return res.status(500).json({ ok: false, error: 'Erro ao listar dispositivos ESP32.' });
+    }
+  });
+
+  app.put('/api/devices/:deviceId', requireAuth, async (req, res) => {
+    try {
+      const deviceId = String(req.params.deviceId || '').trim();
+      if (!/^[A-Za-z0-9_-]{1,32}$/.test(deviceId)) {
+        return res.status(400).json({ ok: false, error: 'deviceId inválido.' });
+      }
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const settings = db ? await db.updateSettings({ devices: { [deviceId]: body } }) : DEFAULT_SETTINGS;
+      const ioInst = typeof getIo === 'function' ? getIo() : null;
+      if (ioInst && typeof ioInst.emit === 'function') {
+        ioInst.emit('settings_update', settings);
+      }
+      return res.status(200).json({ ok: true, deviceId, config: (settings.devices || {})[deviceId], settings });
+    } catch (err) {
+      logger.error(`[api] erro em PUT /api/devices: ${err.message}`);
+      return res.status(500).json({ ok: false, error: 'Erro ao salvar configuração da ESP32.' });
     }
   });
 
@@ -938,7 +1062,9 @@ async function start() {
   const dbInfo = await initDatabaseWithRetry(db);
   const restored = await db.getBootstrapState();
   if (restored.lastTelemetry) state.lastTelemetry = restored.lastTelemetry;
+  if (restored.devices) state.devices = restored.devices;
   if (restored.weather) state.weather = restored.weather;
+  state.regional = computeRegionalConsensus(state);
 
   const mqttClient = mqtt.connect(MQTT_BROKER_URL, {
     clientId: `hortia-backend-${randomBytes(4).toString('hex')}`,
@@ -1022,6 +1148,7 @@ module.exports = {
   createPersistentLoginGuard,
   evaluateRainSuppression,
   createState,
+  computeRegionalConsensus,
   attachMqttBridge,
   parseWeather,
   startWeatherPolling,

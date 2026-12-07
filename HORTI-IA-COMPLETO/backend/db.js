@@ -6,6 +6,12 @@ const path = require('path');
 const SCHEMA_PATH = path.join(__dirname, 'sql', 'schema.sql');
 const DEFAULT_DATA_FILE = path.join(__dirname, 'data', 'hortia-db.json');
 
+const DEFAULT_DEVICES = Object.freeze({
+  'esp32-001': { name: 'Canteiro 01 · Principal', crop: 'Alface / Folhosas', soilOn: 20, soilOff: 85 },
+  'esp32-002': { name: 'Canteiro 02', crop: 'Tomate / Pimentão', soilOn: 30, soilOff: 75 },
+  'esp32-003': { name: 'Canteiro 03', crop: 'Coentro / Cheiro-verde', soilOn: 35, soilOff: 80 },
+});
+
 const DEFAULT_SETTINGS = Object.freeze({
   soilLimits: { on: 20, off: 85 },
   tariff: {
@@ -14,6 +20,7 @@ const DEFAULT_SETTINGS = Object.freeze({
     waterComp: 'aguas_teresina',
     waterTaxMode: 'full',
   },
+  devices: DEFAULT_DEVICES,
 });
 
 const VALID_DISTS = new Set([
@@ -54,10 +61,36 @@ function formatPtBrDate(ms = Date.now()) {
   }
 }
 
+function sanitizeDeviceEntry(entry, fallback = {}) {
+  const base = {
+    name: String(fallback.name || 'Canteiro').slice(0, 48),
+    crop: String(fallback.crop || 'Padrão HORTI.A').slice(0, 48),
+    soilOn: Number.isFinite(fallback.soilOn) ? fallback.soilOn : 20,
+    soilOff: Number.isFinite(fallback.soilOff) ? fallback.soilOff : 85,
+  };
+  if (!entry || typeof entry !== 'object') return base;
+  if (typeof entry.name === 'string' && entry.name.trim()) base.name = entry.name.trim().slice(0, 48);
+  if (typeof entry.crop === 'string' && entry.crop.trim()) base.crop = entry.crop.trim().slice(0, 48);
+  const on = numOrNull(entry.soilOn);
+  const off = numOrNull(entry.soilOff);
+  if (on !== null && off !== null && on >= 5 && off <= 95 && off - on >= 10) {
+    base.soilOn = Math.round(on);
+    base.soilOff = Math.round(off);
+  }
+  return base;
+}
+
 function sanitizeSettingsPatch(patch, current = DEFAULT_SETTINGS) {
+  const curDevices = current && current.devices && typeof current.devices === 'object' ? current.devices : DEFAULT_DEVICES;
+  const devices = {};
+  for (const [id, val] of Object.entries({ ...DEFAULT_DEVICES, ...curDevices })) {
+    if (/^[A-Za-z0-9_-]{1,32}$/.test(id)) devices[id] = sanitizeDeviceEntry(val, DEFAULT_DEVICES[id] || {});
+  }
+
   const next = {
     soilLimits: { ...DEFAULT_SETTINGS.soilLimits, ...(current.soilLimits || {}) },
     tariff: { ...DEFAULT_SETTINGS.tariff, ...(current.tariff || {}) },
+    devices,
   };
   if (!patch || typeof patch !== 'object') return next;
 
@@ -74,6 +107,17 @@ function sanitizeSettingsPatch(patch, current = DEFAULT_SETTINGS) {
     if (VALID_FLAGS.has(patch.tariff.flag)) next.tariff.flag = patch.tariff.flag;
     if (VALID_WATER_COMPS.has(patch.tariff.waterComp)) next.tariff.waterComp = patch.tariff.waterComp;
     if (VALID_WATER_MODES.has(patch.tariff.waterTaxMode)) next.tariff.waterTaxMode = patch.tariff.waterTaxMode;
+  }
+
+  if (patch.devices && typeof patch.devices === 'object') {
+    for (const [id, val] of Object.entries(patch.devices)) {
+      if (!/^[A-Za-z0-9_-]{1,32}$/.test(id)) continue;
+      if (val === null && !DEFAULT_DEVICES[id]) {
+        delete next.devices[id];
+      } else if (val && typeof val === 'object') {
+        next.devices[id] = sanitizeDeviceEntry(val, next.devices[id] || DEFAULT_DEVICES[id] || { name: id });
+      }
+    }
   }
 
   return next;
@@ -417,6 +461,23 @@ function createFileDatabase({
     return store.commands.slice(-n).reverse();
   }
 
+  async function getDeviceSnapshots() {
+    const byId = {};
+    for (let i = store.telemetry.length - 1; i >= 0; i--) {
+      const row = store.telemetry[i];
+      const id = row.deviceId || 'esp32-001';
+      if (!byId[id]) {
+        byId[id] = {
+          topic: row.topic,
+          payload: row.payload,
+          rainRule: row.rainRule,
+          receivedAt: row.receivedAt,
+        };
+      }
+    }
+    return byId;
+  }
+
   async function getBootstrapState() {
     const nowMs = Date.now();
     const energyDays = {};
@@ -441,6 +502,7 @@ function createFileDatabase({
 
     return {
       lastTelemetry,
+      devices: await getDeviceSnapshots(),
       weather: store.lastWeather,
       raw: store.batchBuffer.slice(-batchSize),
       blocks: store.blocks.slice(-5),
@@ -855,13 +917,31 @@ function createPostgresDatabase({
     }));
   }
 
+  async function getDeviceSnapshots() {
+    const res = await pool.query(
+      `SELECT DISTINCT ON (device_id) device_id, topic, payload_json, rain_rule_json, received_at
+       FROM telemetry_samples ORDER BY device_id, id DESC`,
+    );
+    const byId = {};
+    for (const r of res.rows) {
+      byId[r.device_id] = {
+        topic: r.topic,
+        payload: r.payload_json,
+        rainRule: r.rain_rule_json,
+        receivedAt: new Date(r.received_at).toISOString(),
+      };
+    }
+    return byId;
+  }
+
   async function getBootstrapState() {
     const nowMs = Date.now();
     const keys = [];
     for (let i = 0; i < 31; i++) keys.push(dayKeyFromMs(nowMs, i));
 
-    const [lastRes, ledgerRes, blocks, rawBatch, weather, settings, recentCommands, seqRes, dbInfo] = await Promise.all([
+    const [lastRes, devices, ledgerRes, blocks, rawBatch, weather, settings, recentCommands, seqRes, dbInfo] = await Promise.all([
       pool.query('SELECT topic, payload_json, rain_rule_json, received_at FROM telemetry_samples ORDER BY id DESC LIMIT 1'),
+      getDeviceSnapshots(),
       pool.query('SELECT day_key, energy_kwh, water_l FROM daily_ledgers WHERE day_key = ANY($1::text[])', [keys]),
       getUnifiedBlocks(5),
       getSetting('batch_buffer', []),
@@ -890,6 +970,7 @@ function createPostgresDatabase({
 
     return {
       lastTelemetry,
+      devices,
       weather,
       raw: Array.isArray(rawBatch) ? rawBatch.slice(-batchSize) : [],
       blocks,
