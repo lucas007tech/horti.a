@@ -292,6 +292,7 @@
   };
   let devicesMap = {};
   let regionalSummary = null;
+  let deletedDevices = [];
 
   const sim = {
     soil: 44,
@@ -320,6 +321,12 @@
     seq = store.get(prefixKey('seq'), 0);
     energyDays = store.get(prefixKey('energyDays'), {});
     waterDays = store.get(prefixKey('waterDays'), {});
+    const savedDeleted = store.get(prefixKey('deletedDevices'), []);
+    deletedDevices = Array.isArray(savedDeleted) ? savedDeleted.filter((x) => x && x !== 'esp32-001') : [];
+    deletedDevices.forEach((id) => {
+      delete deviceConfigs[id];
+      delete devicesMap[id];
+    });
     lastUsedKwhSample = null;
     lastWaterMlSample = null;
     const savedTariff = store.get(prefixKey('tariff'), null);
@@ -772,15 +779,27 @@
   }
 
   /* ---- Abas Principais, Consenso Regional & Multi-ESP32 ---- */
+  const TAB_ORDER = ['overview', 'devices', 'solar', 'costs', 'all'];
   function switchTab(tabName) {
-    activeTab = tabName || 'overview';
+    const nextTab = tabName || 'overview';
+    const prevIdx = TAB_ORDER.indexOf(activeTab);
+    const nextIdx = TAB_ORDER.indexOf(nextTab);
+    const animCls = nextIdx >= prevIdx ? 'tab-anim-next' : 'tab-anim-prev';
+    activeTab = nextTab;
+
     document.querySelectorAll('.tab-btn[data-tab]').forEach((btn) => {
       const on = btn.dataset.tab === activeTab;
       btn.classList.toggle('active', on);
       btn.setAttribute('aria-selected', on ? 'true' : 'false');
     });
     document.querySelectorAll('[data-tab-section]').forEach((sec) => {
-      sec.hidden = activeTab !== 'all' && sec.dataset.tabSection !== activeTab;
+      const show = activeTab === 'all' || sec.dataset.tabSection === activeTab;
+      sec.classList.remove('tab-anim-next', 'tab-anim-prev');
+      sec.hidden = !show;
+      if (show && !reducedMotion()) {
+        void sec.offsetWidth;
+        sec.classList.add(animCls);
+      }
     });
     if (activeTab === 'costs' || activeTab === 'all') {
       requestAnimationFrame(() => draw());
@@ -955,6 +974,13 @@
       const rssi = p && p.rssi != null ? `${p.rssi} dBm` : '-- dBm';
       const up = p && p.uptimeS != null ? `${Math.floor(p.uptimeS / 60)} min` : '--';
       $('devRssiMeta').textContent = `Wi-Fi RSSI: ${rssi} · Uptime: ${up}`;
+    }
+    if ($('btnRemoveEsp')) {
+      const canRemove = activeDeviceId !== 'esp32-001' && allIds.length > 1;
+      $('btnRemoveEsp').disabled = !canRemove;
+      $('btnRemoveEsp').title = canRemove
+        ? `Remover ${activeDeviceId}`
+        : 'A unidade principal (esp32-001) não pode ser removida.';
     }
   }
 
@@ -1949,7 +1975,16 @@
       paintMonthlyWaterCost(lastMonthlyWaterL);
     }
     if (st.devices && typeof st.devices === 'object') {
-      deviceConfigs = { ...deviceConfigs, ...st.devices };
+      const nextDevices = {};
+      for (const [id, cfg] of Object.entries(st.devices)) {
+        if (!deletedDevices.includes(id) && cfg && typeof cfg === 'object') {
+          nextDevices[id] = cfg;
+        }
+      }
+      if (!nextDevices['esp32-001']) {
+        nextDevices['esp32-001'] = deviceConfigs['esp32-001'] || { name: 'Canteiro 01 · Principal', crop: 'Alface / Folhosas', soilOn: 20, soilOff: 85 };
+      }
+      deviceConfigs = nextDevices;
       renderDevicesUI();
       paintRegional();
     }
@@ -1974,6 +2009,7 @@
       if (data.settings) applyRemoteSettings(data.settings);
       if (data.devices && typeof data.devices === 'object') {
         for (const [id, snap] of Object.entries(data.devices)) {
+          if (deletedDevices.includes(id)) continue;
           if (snap && snap.payload) {
             devicesMap[id] = {
               payload: snap.payload,
@@ -2407,13 +2443,34 @@
   if ($('btnGoDevices')) $('btnGoDevices').addEventListener('click', () => switchTab('devices'));
   if ($('btnAddEsp')) {
     $('btnAddEsp').addEventListener('click', () => {
-      const idx = Object.keys(deviceConfigs).length + 1;
+      const existing = Object.keys(deviceConfigs);
+      let idx = 1;
+      while (existing.includes(`esp32-${String(idx).padStart(3, '0')}`)) idx += 1;
       const newId = `esp32-${String(idx).padStart(3, '0')}`;
+      deletedDevices = deletedDevices.filter((x) => x !== newId);
+      store.set(prefixKey('deletedDevices'), deletedDevices);
       deviceConfigs[newId] = { name: `Canteiro ${String(idx).padStart(2, '0')}`, crop: 'Padrão HORTI.A', soilOn: 20, soilOff: 85 };
       activeDeviceId = newId;
       pushSettingsToDb({ devices: { [newId]: deviceConfigs[newId] } });
       renderDevicesUI();
       paintRegional();
+      log(`Unidade ${newId} adicionada.`);
+    });
+  }
+  if ($('btnRemoveEsp')) {
+    $('btnRemoveEsp').addEventListener('click', () => {
+      const allIds = Object.keys({ ...deviceConfigs, ...devicesMap });
+      if (activeDeviceId === 'esp32-001' || allIds.length <= 1) return;
+      const removedId = activeDeviceId;
+      if (!deletedDevices.includes(removedId)) deletedDevices.push(removedId);
+      store.set(prefixKey('deletedDevices'), deletedDevices);
+      delete deviceConfigs[removedId];
+      delete devicesMap[removedId];
+      activeDeviceId = Object.keys(deviceConfigs)[0] || 'esp32-001';
+      pushSettingsToDb({ devices: { [removedId]: null } });
+      renderDevicesUI();
+      paintRegional();
+      log(`Unidade ${removedId} removida.`);
     });
   }
   if ($('btnSaveDevice')) {

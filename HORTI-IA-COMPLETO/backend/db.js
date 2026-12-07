@@ -81,10 +81,16 @@ function sanitizeDeviceEntry(entry, fallback = {}) {
 }
 
 function sanitizeSettingsPatch(patch, current = DEFAULT_SETTINGS) {
-  const curDevices = current && current.devices && typeof current.devices === 'object' ? current.devices : DEFAULT_DEVICES;
+  const hasCurDevices = current && current.devices && typeof current.devices === 'object' && Object.keys(current.devices).length > 0;
+  const curDevices = hasCurDevices ? current.devices : DEFAULT_DEVICES;
   const devices = {};
-  for (const [id, val] of Object.entries({ ...DEFAULT_DEVICES, ...curDevices })) {
-    if (/^[A-Za-z0-9_-]{1,32}$/.test(id)) devices[id] = sanitizeDeviceEntry(val, DEFAULT_DEVICES[id] || {});
+  for (const [id, val] of Object.entries(curDevices)) {
+    if (/^[A-Za-z0-9_-]{1,32}$/.test(id) && val && typeof val === 'object') {
+      devices[id] = sanitizeDeviceEntry(val, DEFAULT_DEVICES[id] || {});
+    }
+  }
+  if (!devices['esp32-001']) {
+    devices['esp32-001'] = sanitizeDeviceEntry(DEFAULT_DEVICES['esp32-001'], DEFAULT_DEVICES['esp32-001']);
   }
 
   const next = {
@@ -112,8 +118,10 @@ function sanitizeSettingsPatch(patch, current = DEFAULT_SETTINGS) {
   if (patch.devices && typeof patch.devices === 'object') {
     for (const [id, val] of Object.entries(patch.devices)) {
       if (!/^[A-Za-z0-9_-]{1,32}$/.test(id)) continue;
-      if (val === null && !DEFAULT_DEVICES[id]) {
-        delete next.devices[id];
+      if (val === null) {
+        if (id !== 'esp32-001' && Object.keys(next.devices).length > 1) {
+          delete next.devices[id];
+        }
       } else if (val && typeof val === 'object') {
         next.devices[id] = sanitizeDeviceEntry(val, next.devices[id] || DEFAULT_DEVICES[id] || { name: id });
       }
